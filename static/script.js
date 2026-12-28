@@ -96,7 +96,9 @@
 
   function scrollToResult() {
     if (window.innerWidth < 960) {
-      ticket.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const target = errorMsg.hidden ? ticket : errorMsg;
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
     }
   }
 
@@ -131,6 +133,7 @@
         showError((data.error || 'One or more upstream services are temporarily unavailable.') + ' (partial results shown)');
       } else {
         setStamp('unknown', '?', 'UNKNOWN', true);
+        statusMessage.textContent = 'Ban status is not available for this lookup.';
         showError(data.error || `Unexpected error (HTTP ${response.status}). Please try again.`);
       }
       scrollToResult();
@@ -141,6 +144,7 @@
       setStamp('unknown', '?', 'UNKNOWN', true);
       statusMessage.textContent = 'Ban status is not available for this lookup.';
       showError('Unable to reach the server. Check your connection and try again.');
+      scrollToResult();
     } finally {
       setLoading(false); isChecking = false;
     }
@@ -160,18 +164,36 @@
     rawToggle.querySelector('.accordion-chevron').textContent = open ? '−' : '+';
   });
 
+  async function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try { await navigator.clipboard.writeText(text); return; }
+      catch { /* fall through to the legacy path */ }
+    }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    try {
+      if (!document.execCommand('copy')) throw new Error('copy failed');
+    } finally { area.remove(); }
+  }
+
   document.querySelectorAll('.copy-btn').forEach((button) => {
+    const orig = button.textContent;
+    let restoreTimer = null;
     button.addEventListener('click', async () => {
       const block = button.closest('.code-block');
       const row = button.closest('.endpoint-row');
       const code = (block && block.querySelector('code')) || (row && row.querySelector('code'));
       if (!code) return;
-      const orig = button.textContent;
+      clearTimeout(restoreTimer);
       try {
-        await navigator.clipboard.writeText(code.textContent);
+        await copyText(code.textContent);
         button.textContent = 'COPIED!';
       } catch { button.textContent = 'FAILED'; }
-      setTimeout(() => { button.textContent = orig; }, 1800);
+      restoreTimer = setTimeout(() => { button.textContent = orig; }, 1800);
     });
   });
 
