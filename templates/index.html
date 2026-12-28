@@ -2,129 +2,142 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>TSun Ban Check</title>
 <meta name="description" content="Free Fire account security tool.">
+<meta name="theme-color" content="#f2eee3">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Archivo:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header class="site-header">
-  <div class="header-inner">
-    <a href="#top" class="brand-wrap">
-      <span class="brand">TSun BanCheck</span>
-      <span class="brand-sub">FREE FIRE ACCOUNT SECURITY</span>
-    </a>
-    <nav aria-label="Primary" class="header-nav">
-      <div class="status-pill" aria-live="polite"><span class="dot"></span> API ONLINE</div>
-      <a href="#docs" class="nav-link">Docs</a>
-      <a href="https://github.com/TSun-FreeFire" target="_blank" rel="noreferrer" class="nav-link">GitHub</a>
-    </nav>
-  </div>
+<!-- V2 concept: verification stamp / ID-check ticket.
+     Ticket + perforated-stub patterns referenced from 21st.dev search
+     (Boarding Pass, Ticket Confirmation Card, Admit One Ticket);
+     adapted by hand in vanilla HTML/CSS/JS — no code retrieved. -->
+<header class="topbar">
+  <a href="#top" class="brand" aria-label="TSun BanCheck home">TSUN<span aria-hidden="true">✦</span>BANCHECK</a>
+  <nav aria-label="Primary">
+    <span class="api-state"><span class="dot" aria-hidden="true"></span>API ONLINE</span>
+    <a href="#docs">DOCS</a>
+    <a href="https://github.com/TSun-FreeFire" target="_blank" rel="noreferrer">GITHUB ↗</a>
+  </nav>
 </header>
 
-<main class="container" id="top">
-  <section class="frame hero-frame" aria-labelledby="hero-title">
-    <aside class="rail" aria-hidden="true">
-      <span></span><span></span><span></span><span></span><span></span>
-    </aside>
+<main id="top">
+  <section class="stage" aria-labelledby="hero-title">
+    <div class="intro">
+      <p class="kicker"><span>FREE FIRE ACCOUNT SECURITY</span><span class="mono">GET /bancheck?uid=…</span></p>
+      <h1 id="hero-title"><span class="line">BANNED</span><span class="line line-outline">OR NOT?</span></h1>
+      <p class="sticker" aria-hidden="true">UID CHECK ★ INSTANT VERDICT</p>
+      <p class="hero-sub">Enter a UID to verify account ban status and fetch profile data from the live endpoint. The verdict gets stamped on your pass.</p>
 
-    <div class="hero-main">
-      <div class="hero-topline">
-        <span class="chip">SECURITY LOOKUP</span>
-        <span class="chip mono">GET /bancheck?uid=...</span>
-      </div>
-
-      <h1 id="hero-title">Check Free Fire account status instantly.</h1>
-      <p class="hero-sub">Enter a UID to verify account ban status and fetch profile data from the live endpoint.</p>
-
-      <form class="lookup-form" onsubmit="event.preventDefault(); performCheck();" aria-label="UID lookup">
-        <label for="uidInput" class="input-label">PLAYER UID</label>
-        <div class="input-row">
-          <input type="text" id="uidInput" placeholder="Enter Free Fire UID" autocomplete="off" inputmode="numeric" aria-required="true">
-          <button type="submit" id="checkBtn" class="btn btn-primary">CHECK</button>
+      <form class="counter" id="lookupForm" aria-label="UID lookup" novalidate>
+        <div class="counter-head">
+          <label for="uidInput">01 — PLAYER UID</label>
+          <span class="mono" aria-hidden="true">NO. TSUN-FF</span>
         </div>
+        <div class="field">
+          <input type="text" id="uidInput" name="uid" placeholder="000000000"
+                 autocomplete="off" autocapitalize="off" spellcheck="false"
+                 inputmode="numeric" pattern="[0-9]*" enterkeyhint="search"
+                 aria-required="true" aria-describedby="uidHint">
+          <button type="button" id="clearBtn" class="clear-btn" aria-label="Clear UID" hidden>&times;</button>
+        </div>
+        <button type="submit" id="checkBtn" class="stamp-btn">STAMP MY VERDICT →</button>
+        <p class="input-hint" id="uidHint">Numeric UID only. Result is stamped below.</p>
       </form>
 
-      <div class="loader" id="loader" aria-live="polite" aria-label="Loading" hidden>
-        <span class="spinner" aria-hidden="true"></span>
-        <span>Checking...</span>
+      <div class="loader" id="loader" aria-live="polite" hidden>
+        <span class="scan-bar" aria-hidden="true"></span><span>SCANNING ACCOUNT…</span>
       </div>
-      <div class="error-message" id="errorMessage" role="alert" aria-live="assertive"></div>
+      <div class="error-message" id="errorMessage" role="alert" aria-live="assertive" hidden></div>
 
-      <div class="status-row" aria-label="Live technical status">
-        <div class="status-row-item"><span>API</span><strong id="apiStatus">Operational</strong></div>
-        <div class="status-row-item"><span>Lookup</span><strong id="lookupSpeed">Fast Lookup</strong></div>
-        <div class="status-row-item"><span>Transport</span><strong>Secure Request</strong></div>
-      </div>
+      <ul class="ledger" aria-label="Live technical status">
+        <li><span>API</span><strong id="apiStatus">Operational</strong></li>
+        <li><span>Lookup</span><strong id="lookupSpeed">Fast Lookup</strong></li>
+        <li><span>Transport</span><strong>Secure Request</strong></li>
+      </ul>
     </div>
 
-    <aside class="hero-side">
-      <div class="side-card" id="check">
-        <span class="side-label">Account Result</span>
-        <div class="status-hero" id="statusHero">
-          <div class="status-icon" id="statusIcon" aria-hidden="true">?</div>
-          <div class="status-copy">
-            <p class="account-line"><span class="region-pill" id="region">N/A</span><span class="account-name" id="nickname">N/A</span></p>
-            <div class="status-badge" id="statusBadge">UNKNOWN</div>
-            <p class="status-message" id="statusMessage">No result yet.</p>
-          </div>
+    <aside class="ticket" id="check" aria-label="Account result" aria-live="polite">
+      <div class="ticket-main">
+        <div class="ticket-head">
+          <span>VERIFICATION PASS</span>
+          <span class="mono">SERIAL <span id="serialNo">— — —</span></span>
+        </div>
+        <p class="ticket-name-label">ACCOUNT HOLDER</p>
+        <p class="account-line">
+          <span class="region-pill" id="region">N/A</span>
+          <span class="account-name is-unknown" id="nickname">N/A</span>
+        </p>
+        <p class="status-message" id="statusMessage">No result yet. Enter a UID above.</p>
+        <dl class="ticket-grid">
+          <div><dt>UID</dt><dd class="mono" id="statusText">N/A</dd></div>
+          <div><dt>STATUS</dt><dd class="mono" id="responseState">Idle</dd></div>
+          <div><dt>ACCOUNT LEVEL</dt><dd class="mono" id="responseInfo">N/A</dd></div>
+          <div><dt>LAST LOGIN</dt><dd class="mono" id="checkedAt">Not available</dd></div>
+        </dl>
+        <div class="stamp state-unknown" id="statusHero" aria-hidden="true">
+          <span class="stamp-icon" id="statusIcon">?</span>
+          <span class="stamp-word" id="statusBadge">AWAITING CHECK</span>
         </div>
       </div>
-
-      <div class="side-card mini-grid">
-        <div class="mini-item"><span>Uid</span><strong class="mono" id="statusText">N/A</strong></div>
-        <div class="mini-item"><span>Status</span><strong class="mono" id="responseState">Unknown</strong></div>
-        <div class="mini-item"><span>Account Level</span><strong class="mono" id="responseInfo">N/A</strong></div>
-        <div class="mini-item"><span>Last Login</span><strong class="mono" id="checkedAt">Not available</strong></div>
+      <div class="perforation" aria-hidden="true"><span class="notch notch-l"></span><span class="perf-line"></span><span class="notch notch-r"></span></div>
+      <div class="ticket-stub">
+        <div class="barcode" aria-hidden="true"></div>
+        <p class="stub-line mono">TSUN STUDIO ★ KEEP THIS PASS ★ <span id="stubSerial">000000000</span></p>
       </div>
+      <div class="scanline" id="scanline" aria-hidden="true" hidden></div>
     </aside>
   </section>
 
-  <section class="frame raw-json" aria-label="Raw API response">
-    <button type="button" class="accordion-btn" onclick="toggleRaw()" aria-expanded="false" aria-controls="rawPanel">Raw API Response</button>
+  <section class="raw-json" aria-label="Raw API response">
+    <button type="button" class="accordion-btn" id="rawToggle" aria-expanded="false" aria-controls="rawPanel">
+      <span>RAW API RESPONSE</span><span class="accordion-chevron" aria-hidden="true">+</span>
+    </button>
     <div id="rawPanel" class="accordion-panel" hidden>
       <div class="code-block">
-        <div class="code-header"><span>json</span><button class="copy-btn" onclick="copyCode(this)">Copy JSON</button></div>
+        <div class="code-header"><span>JSON</span><button type="button" class="copy-btn">COPY JSON</button></div>
         <pre><code id="rawJson">{}</code></pre>
       </div>
     </div>
   </section>
 
-  <section id="docs" class="frame docs" aria-labelledby="docs-title">
-    <h2 id="docs-title">API Documentation</h2>
+  <section id="docs" class="docs" aria-labelledby="docs-title">
+    <div class="docs-head">
+      <h2 id="docs-title">API<br>DOCS</h2>
+      <p class="mono">02 — FOR DEVELOPERS<br>ONE ENDPOINT. ONE PARAMETER.</p>
+    </div>
     <div class="docs-grid">
       <article class="doc-card wide">
-        <h3>Endpoint</h3>
+        <h3><span class="doc-no">A</span> ENDPOINT</h3>
         <div class="endpoint-row">
           <span class="method">GET</span>
           <code id="endpointCode">/bancheck?uid=111111111</code>
-          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+          <button type="button" class="copy-btn">COPY</button>
         </div>
       </article>
 
       <article class="doc-card">
-        <h3>Parameter</h3>
-        <div class="mini-table">
-          <div><strong>uid</strong><span>Required</span></div>
-          <p>Numeric Free Fire player UID.</p>
-        </div>
+        <h3><span class="doc-no">B</span> PARAMETER</h3>
+        <div class="param-row"><strong class="mono">uid</strong><span>REQUIRED</span></div>
+        <p class="doc-note">Numeric Free Fire player UID.</p>
       </article>
 
       <article class="doc-card">
-        <h3>Sample Response</h3>
+        <h3><span class="doc-no">C</span> SAMPLE RESPONSE</h3>
         <div class="code-block">
-          <div class="code-header"><span>json</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
-          <pre><code id="sampleResponse">{"nickname":"TSun x Kittens","uid":"111111111","AccountLevel":100,"region":"PK","status":"OK","is_banned":false,"credits":"TSun Studio","Last_Login":"0 Year 2 Months And 7 Days Ago"}</code></pre>
+          <div class="code-header"><span>JSON</span><button type="button" class="copy-btn">COPY</button></div>
+          <pre><code>{"nickname":"TSun x Kittens","uid":"111111111","AccountLevel":100,"region":"PK","status":"OK","is_banned":false,"credits":"TSun Studio","Last_Login":"0 Year 2 Months And 7 Days Ago"}</code></pre>
         </div>
       </article>
 
       <article class="doc-card">
-        <h3>Python Example</h3>
+        <h3><span class="doc-no">D</span> PYTHON EXAMPLE</h3>
         <div class="code-block">
-          <div class="code-header"><span>python</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
+          <div class="code-header"><span>PYTHON</span><button type="button" class="copy-btn">COPY</button></div>
           <pre><code>import requests
 
 uid = "111111111"
@@ -134,25 +147,25 @@ print(response.json())</code></pre>
       </article>
 
       <article class="doc-card">
-        <h3>JavaScript Example</h3>
+        <h3><span class="doc-no">E</span> JAVASCRIPT EXAMPLE</h3>
         <div class="code-block">
-          <div class="code-header"><span>javascript</span><button class="copy-btn" onclick="copyCode(this)">Copy</button></div>
+          <div class="code-header"><span>JAVASCRIPT</span><button type="button" class="copy-btn">COPY</button></div>
           <pre><code>const uid = "111111111";
 const response = await fetch(`/bancheck?uid=${uid}`);
 const data = await response.json();
 console.log(data);</code></pre>
         </div>
       </article>
-
     </div>
   </section>
 </main>
 
 <footer class="site-footer">
+  <p class="footer-mark" aria-hidden="true">TSUN BANCHECK</p>
   <div class="footer-inner">
-    <a href="https://github.com/saeed-io" target="_blank" rel="noreferrer">TSun x Kittens</a>
-    <a href="https://github.com/TSun-FreeFire" target="_blank" rel="noreferrer">TSun FreeFire</a>
-    <a href="https://github.com/TSun-FreeFire" target="_blank" rel="noreferrer">GitHub</a>
+    <a href="https://github.com/saeed-io" target="_blank" rel="noreferrer">TSUN X KITTENS</a>
+    <a href="https://github.com/TSun-FreeFire" target="_blank" rel="noreferrer">TSUN FREEFIRE</a>
+    <a href="https://github.com/TSun-FreeFire" target="_blank" rel="noreferrer">GITHUB ↗</a>
     <span>2026</span>
   </div>
 </footer>
