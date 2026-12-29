@@ -7,6 +7,7 @@ import datetime
 import os
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from dotenv import load_dotenv
 
 # Load environment variables from .env file
@@ -76,15 +77,35 @@ def docs():
 
 
 
+UPSTREAM_TIMEOUT = float(os.getenv('UPSTREAM_TIMEOUT', '12'))
+_UPSTREAM_POOL = ThreadPoolExecutor(max_workers=8)
+
+
+def _fetch_json(url):
+    """One upstream GET, no retries: a dead upstream must not hang the page."""
+    session = create_retry_session(retries=0)
+    response = session.get(
+        url,
+        timeout=UPSTREAM_TIMEOUT,
+        headers={
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+            'Accept': 'application/json',
+        },
+    )
+    response.raise_for_status()
+    data = response.json()
+    if not isinstance(data, dict):
+        raise ValueError("Upstream returned non-object JSON")
+    return data
+
+
 def get_combined_data(uid, ban_key=None):
-    # Get BAN_KEY from environment variables
     if ban_key is None:
         ban_key = os.getenv('BAN_KEY', 'saeed')
-    
+
     namecheck_url = f"https://infoxvisits.tsunxkittens.app/info/{uid}"
     bancheck_url = f"https://bancheckapi.tsunstudio.me/bancheck?key={ban_key}&uid={uid}"
 
-    # Initialize default data structure
     combined_data = {
         "nickname": None,
         "uid": uid,
@@ -97,190 +118,99 @@ def get_combined_data(uid, ban_key=None):
         "error": None
     }
 
-    # Fetch namecheck data with error handling and retry
-    session = create_retry_session()
-    
-    try:
-        # Add multiple retry attempts for DNS issues
-        max_attempts = 3
-        namecheck_response = None
-        
-        for attempt in range(max_attempts):
-            try:
-                logger.info(f"NAMECHECK | attempt {attempt + 1}/{max_attempts} | uid={uid}")
-                namecheck_response = session.get(
-                    namecheck_url, 
-                    timeout=15,
-                    headers={
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-                        'Accept': 'application/json'
-                    }
-                )
-                namecheck_response.raise_for_status()
-                if os.getenv('LOG_RAW_RESPONSES', '0') == '1':
-                    logger.info(f"NAMECHECK | response | {namecheck_response.text[:200]}...")
-                break
-            except requests.exceptions.ConnectionError as e:
-                logger.warning(f"NAMECHECK | connection error | attempt={attempt + 1} | {str(e)}")
-                if attempt < max_attempts - 1:
-                    time.sleep(1 * (attempt + 1))  # Exponential backoff
-                    continue
-                else:
-                    raise
-        
-        if namecheck_response is None:
-            raise requests.exceptions.ConnectionError("Failed to connect after all retries")
-            
-        namecheck_data = namecheck_response.json()
-        
-        # Extract account info
-        combined_data["nickname"] = namecheck_data.get("AccountInfo", {}).get("AccountName")
-        combined_data["uid"] = namecheck_data.get("SocialInfo", {}).get("accountId") or uid
-        combined_data["AccountLevel"] = namecheck_data.get("AccountInfo", {}).get("AccountLevel")
-        combined_data["region"] = namecheck_data.get("AccountInfo", {}).get("AccountRegion")
-        combined_data["AccountLastLogin"] = namecheck_data.get("AccountInfo", {}).get("AccountLastLogin")
-        
-    except requests.exceptions.Timeout:
-        logger.warning(f"NAMECHECK | timeout | uid={uid}")
-        combined_data["error"] = "Namecheck API request timed out"
-    except requests.exceptions.ConnectionError as e:
-        logger.warning(f"NAMECHECK | connection error | uid={uid} | {str(e)}")
-        combined_data["error"] = "Failed to connect to namecheck API. Please check the URL or try again later."
-    except requests.exceptions.HTTPError as e:
-        logger.warning(f"NAMECHECK | http error | uid={uid} | status={e.response.status_code}")
-        combined_data["error"] = f"Namecheck API returned error: {e.response.status_code}"
-    except ValueError as e:
-        logger.warning(f"NAMECHECK | json parse error | uid={uid} | {str(e)}")
-        combined_data["error"] = "Failed to parse namecheck API response"
-    except Exception as e:
-        logger.error(f"NAMECHECK | unexpected error | uid={uid} | {str(e)}")
-        combined_data["error"] = f"Unexpected error with namecheck API: {str(e)}"
+    # Both upstreams in parallel with a hard deadline. Sequential calls with
+    # retries took over a minute for unregistered UIDs.
+    results = {}
+    pool = _UPSTREAM_POOL
+    futures = {
+        "namecheck": pool.submit(_fetch_json, namecheck_url),
+        "bancheck": pool.submit(_fetch_json, bancheck_url),
+    }
+    deadline = time.monotonic() + UPSTREAM_TIMEOUT + 2
+    for name, future in futures.items():
+        try:
+            results[name] = future.result(
+                timeout=max(0.1, deadline - time.monotonic())
+            )
+        except FuturesTimeout:
+            logger.warning(f"{name.upper()} | timeout | uid={uid}")
+            results[name] = None
+        except Exception as e:
+            logger.warning(f"{name.upper()} | error | uid={uid} | {e}")
+            results[name] = None
+    # Shared bounded pool: stuck calls die on their own timeout and cannot
+    # accumulate unbounded threads across lookups.
 
-    # Fetch bancheck data with error handling and retry
-    try:
-        # Add multiple retry attempts for DNS issues
-        max_attempts = 3
-        bancheck_response = None
-        
-        for attempt in range(max_attempts):
-            try:
-                logger.info(f"BANCHECK  | attempt {attempt + 1}/{max_attempts} | uid={uid}")
-                bancheck_response = session.get(
-                    bancheck_url, 
-                    timeout=15,
-                    headers={
-                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
-                        'Accept': 'application/json'
-                    }
-                )
-                bancheck_response.raise_for_status()
-                if os.getenv('LOG_RAW_RESPONSES', '0') == '1':
-                    logger.info(f"BANCHECK  | response | {bancheck_response.text[:200]}...")
-                break
-            except requests.exceptions.ConnectionError as e:
-                logger.warning(f"BANCHECK  | connection error | attempt={attempt + 1} | {str(e)}")
-                if attempt < max_attempts - 1:
-                    time.sleep(1 * (attempt + 1))  # Exponential backoff
-                    continue
-                else:
-                    raise
-        
-        if bancheck_response is None:
-            raise requests.exceptions.ConnectionError("Failed to connect after all retries")
-            
-        bancheck_data = bancheck_response.json()
-        
-        # Extract ban info
-        combined_data["status"] = bancheck_data.get("status")
-        combined_data["is_banned"] = bancheck_data.get("is_banned")
-        combined_data["credits"] = bancheck_data.get("credits")
-        
-    except requests.exceptions.Timeout:
-        logger.warning(f"BANCHECK  | timeout | uid={uid}")
-        if combined_data["error"]:
-            combined_data["error"] += " | Bancheck API request timed out"
-        else:
-            combined_data["error"] = "Bancheck API request timed out"
-    except requests.exceptions.ConnectionError as e:
-        logger.warning(f"BANCHECK  | connection error | uid={uid} | {str(e)}")
-        if combined_data["error"]:
-            combined_data["error"] += " | Failed to connect to bancheck API"
-        else:
-            combined_data["error"] = "Failed to connect to bancheck API"
-    except requests.exceptions.HTTPError as e:
-        logger.warning(f"BANCHECK  | http error | uid={uid} | status={e.response.status_code}")
-        if combined_data["error"]:
-            combined_data["error"] += f" | Bancheck API error: {e.response.status_code}"
-        else:
-            combined_data["error"] = f"Bancheck API returned error: {e.response.status_code}"
-    except ValueError as e:
-        logger.warning(f"BANCHECK  | json parse error | uid={uid} | {str(e)}")
-        if combined_data["error"]:
-            combined_data["error"] += " | Failed to parse bancheck API response"
-        else:
-            combined_data["error"] = "Failed to parse bancheck API response"
-    except Exception as e:
-        logger.error(f"BANCHECK  | unexpected error | uid={uid} | {str(e)}")
-        if combined_data["error"]:
-            combined_data["error"] += f" | Unexpected bancheck error: {str(e)}"
-        else:
-            combined_data["error"] = f"Unexpected error with bancheck API: {str(e)}"
-    
+    namecheck_data = results.get("namecheck") or {}
+    account_info = namecheck_data.get("AccountInfo", {})
+    if not isinstance(account_info, dict):
+        account_info = {}
+    combined_data["nickname"] = account_info.get("AccountName")
+    social_info = namecheck_data.get("SocialInfo", {})
+    combined_data["uid"] = (
+        social_info.get("accountId") if isinstance(social_info, dict) else None
+    ) or uid
+    combined_data["AccountLevel"] = account_info.get("AccountLevel")
+    combined_data["region"] = account_info.get("AccountRegion")
+    combined_data["AccountLastLogin"] = account_info.get("AccountLastLogin")
+
+    bancheck_data = results.get("bancheck") or {}
+    combined_data["status"] = bancheck_data.get("status")
+    combined_data["is_banned"] = bancheck_data.get("is_banned")
+    combined_data["credits"] = bancheck_data.get("credits")
+
+    # No nickname and at least one upstream answered (bancheck answers
+    # NOT BANNED even for unregistered UIDs): not registered in Garena.
+    # Both upstreams failing is an outage, not proof the UID is missing.
+    if not combined_data["nickname"] and (
+        results.get("namecheck") is not None
+        or results.get("bancheck") is not None
+    ):
+        combined_data["status"] = "NOT_FOUND"
+        combined_data["error"] = (
+            f"This {uid} does Not Exist In The Garena database or "
+            "Has Not Fully Registered In a Region."
+        )
+        return combined_data
+
+    if results.get("namecheck") is None and results.get("bancheck") is None:
+        combined_data["error"] = "Upstream services are temporarily unavailable."
+        return combined_data
+    if results.get("bancheck") is None:
+        combined_data["error"] = "Bancheck API request failed."
+
     if combined_data["AccountLastLogin"]:
         try:
-            # Try to parse as timestamp first (integer)
             timestamp = int(combined_data["AccountLastLogin"])
             last_login_date = datetime.datetime.fromtimestamp(timestamp)
         except (ValueError, TypeError):
-            # If not a timestamp, parse as date string format: "YYYY-MM-DD HH:MM:SS TZ"
             try:
-                # Remove timezone suffix (e.g., " PKT") and parse
-                date_str = combined_data["AccountLastLogin"].rsplit(' ', 1)[0]
+                date_str = str(combined_data["AccountLastLogin"]).rsplit(' ', 1)[0]
                 last_login_date = datetime.datetime.strptime(date_str, '%Y-%m-%d %H:%M:%S')
-            except:
-                # If parsing fails, skip date calculations
+            except (ValueError, TypeError):
                 last_login_date = None
-        
+
         if last_login_date:
             combined_data["AccountLastLogin"] = last_login_date.strftime('%Y-%m-%d')
-
-            today = datetime.datetime.now()
-            diff = today - last_login_date
-            
+            diff = datetime.datetime.now() - last_login_date
             total_seconds = diff.total_seconds()
-            
-            # Handle different time ranges
-            if total_seconds < 0:
-                # Future date (shouldn't happen, but handle it)
-                combined_data["Last_Login"] = "Just now"
-            elif total_seconds < 60:
-                # Less than a minute
-                combined_data["Last_Login"] = "Just now"
-            elif total_seconds < 3600:
-                # Less than an hour - show minutes
-                minutes = int(total_seconds // 60)
-                combined_data["Last_Login"] = f"{minutes} Minute{'s' if minutes != 1 else ''} Ago"
+            if total_seconds < 3600:
+                combined_data["Last_Login"] = "Just now" if total_seconds < 60 else f"{int(total_seconds // 60)} Minute{'s' if int(total_seconds // 60) != 1 else ''} Ago"
             elif total_seconds < 86400:
-                # Less than a day - show hours
                 hours = int(total_seconds // 3600)
                 combined_data["Last_Login"] = f"{hours} Hour{'s' if hours != 1 else ''} Ago"
             elif diff.days < 30:
-                # Less than a month - show days
                 combined_data["Last_Login"] = f"{diff.days} Day{'s' if diff.days != 1 else ''} Ago"
             elif diff.days < 365:
-                # Less than a year - show months and days
-                months = diff.days // 30
-                days = diff.days % 30
+                months, days = diff.days // 30, diff.days % 30
                 combined_data["Last_Login"] = f"{months} Month{'s' if months != 1 else ''} And {days} Day{'s' if days != 1 else ''} Ago"
             else:
-                # More than a year - show years, months, and days
-                years = diff.days // 365
-                remaining_days = diff.days % 365
-                months = remaining_days // 30
-                days = remaining_days % 30
+                remaining = diff.days % 365
+                years, months, days = diff.days // 365, remaining // 30, remaining % 30
                 combined_data["Last_Login"] = f"{years} Year{'s' if years != 1 else ''} {months} Month{'s' if months != 1 else ''} And {days} Day{'s' if days != 1 else ''} Ago"
 
     return combined_data
+
 
 @app.route('/bancheck', methods=['GET'])
 def bancheck():
@@ -298,6 +228,9 @@ def bancheck():
     try:
         result = get_combined_data(uid, ban_key)
         
+        if result.get("status") == "NOT_FOUND":
+            return Response(json.dumps(result, indent=2, sort_keys=False), mimetype='application/json'), 404
+
         # If there's an error in the result, return 503 (Service Unavailable)
         if result.get("error"):
             return Response(json.dumps(result, indent=2, sort_keys=False), mimetype='application/json'), 503
