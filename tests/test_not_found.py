@@ -14,7 +14,13 @@ class NotFoundTests(unittest.TestCase):
             bancheck_app._fetch_json = original
 
     def test_unregistered_uid_message(self):
-        result = self.run_with(lambda url: (_ for _ in ()).throw(RuntimeError("404")))
+        # Real old-API case: namecheck fails, bancheck says NOT BANNED.
+        def fake(url):
+            if "infoxvisits" in url:
+                raise RuntimeError("connection failed")
+            return {"status": "NOT BANNED", "is_banned": False,
+                    "credits": "@saeedxdie"}
+        result = self.run_with(fake)
         self.assertEqual(result["status"], "NOT_FOUND")
         self.assertEqual(
             result["error"],
@@ -35,6 +41,10 @@ class NotFoundTests(unittest.TestCase):
         self.assertIsNone(result["error"])
 
     def test_slow_upstreams_hit_deadline(self):
+        original_timeout = bancheck_app.UPSTREAM_TIMEOUT
+        self.addCleanup(
+            setattr, bancheck_app, "UPSTREAM_TIMEOUT", original_timeout
+        )
         bancheck_app.UPSTREAM_TIMEOUT = 1
         def fake(url):
             time.sleep(5)
@@ -42,7 +52,9 @@ class NotFoundTests(unittest.TestCase):
         started = time.time()
         result = self.run_with(fake)
         self.assertLess(time.time() - started, 4)
-        self.assertEqual(result["status"], "NOT_FOUND")
+        # Both upstreams failing is an outage (503), not NOT_FOUND.
+        self.assertIsNone(result["status"])
+        self.assertIn("temporarily unavailable", result["error"])
 
 
 if __name__ == "__main__":

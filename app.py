@@ -78,6 +78,7 @@ def docs():
 
 
 UPSTREAM_TIMEOUT = float(os.getenv('UPSTREAM_TIMEOUT', '12'))
+_UPSTREAM_POOL = ThreadPoolExecutor(max_workers=8)
 
 
 def _fetch_json(url):
@@ -92,7 +93,10 @@ def _fetch_json(url):
         },
     )
     response.raise_for_status()
-    return response.json()
+    data = response.json()
+    if not isinstance(data, dict):
+        raise ValueError("Upstream returned non-object JSON")
+    return data
 
 
 def get_combined_data(uid, ban_key=None):
@@ -117,7 +121,7 @@ def get_combined_data(uid, ban_key=None):
     # Both upstreams in parallel with a hard deadline. Sequential calls with
     # retries took over a minute for unregistered UIDs.
     results = {}
-    pool = ThreadPoolExecutor(max_workers=2)
+    pool = _UPSTREAM_POOL
     futures = {
         "namecheck": pool.submit(_fetch_json, namecheck_url),
         "bancheck": pool.submit(_fetch_json, bancheck_url),
@@ -134,15 +138,18 @@ def get_combined_data(uid, ban_key=None):
         except Exception as e:
             logger.warning(f"{name.upper()} | error | uid={uid} | {e}")
             results[name] = None
-    # Do not wait for stuck upstream threads; they die on their own timeout.
-    pool.shutdown(wait=False)
+    # Shared bounded pool: stuck calls die on their own timeout and cannot
+    # accumulate unbounded threads across lookups.
 
     namecheck_data = results.get("namecheck") or {}
-    account_info = namecheck_data.get("AccountInfo", {}) or {}
+    account_info = namecheck_data.get("AccountInfo", {})
+    if not isinstance(account_info, dict):
+        account_info = {}
     combined_data["nickname"] = account_info.get("AccountName")
+    social_info = namecheck_data.get("SocialInfo", {})
     combined_data["uid"] = (
-        (namecheck_data.get("SocialInfo", {}) or {}).get("accountId") or uid
-    )
+        social_info.get("accountId") if isinstance(social_info, dict) else None
+    ) or uid
     combined_data["AccountLevel"] = account_info.get("AccountLevel")
     combined_data["region"] = account_info.get("AccountRegion")
     combined_data["AccountLastLogin"] = account_info.get("AccountLastLogin")
@@ -152,11 +159,12 @@ def get_combined_data(uid, ban_key=None):
     combined_data["is_banned"] = bancheck_data.get("is_banned")
     combined_data["credits"] = bancheck_data.get("credits")
 
-    # Neither upstream knows this UID: it is not registered in Garena.
-    if (
-        not combined_data["nickname"]
-        and combined_data["is_banned"] is None
-        and not combined_data["status"]
+    # No nickname and at least one upstream answered (bancheck answers
+    # NOT BANNED even for unregistered UIDs): not registered in Garena.
+    # Both upstreams failing is an outage, not proof the UID is missing.
+    if not combined_data["nickname"] and (
+        results.get("namecheck") is not None
+        or results.get("bancheck") is not None
     ):
         combined_data["status"] = "NOT_FOUND"
         combined_data["error"] = (
@@ -164,6 +172,12 @@ def get_combined_data(uid, ban_key=None):
             "Has Not Fully Registered In a Region."
         )
         return combined_data
+
+    if results.get("namecheck") is None and results.get("bancheck") is None:
+        combined_data["error"] = "Upstream services are temporarily unavailable."
+        return combined_data
+    if results.get("bancheck") is None:
+        combined_data["error"] = "Bancheck API request failed."
 
     if combined_data["AccountLastLogin"]:
         try:
@@ -191,7 +205,8 @@ def get_combined_data(uid, ban_key=None):
                 months, days = diff.days // 30, diff.days % 30
                 combined_data["Last_Login"] = f"{months} Month{'s' if months != 1 else ''} And {days} Day{'s' if days != 1 else ''} Ago"
             else:
-                years, months, days = diff.days // 365, (diff.days % 365) // 30, diff.days % 30
+                remaining = diff.days % 365
+                years, months, days = diff.days // 365, remaining // 30, remaining % 30
                 combined_data["Last_Login"] = f"{years} Year{'s' if years != 1 else ''} {months} Month{'s' if months != 1 else ''} And {days} Day{'s' if days != 1 else ''} Ago"
 
     return combined_data
